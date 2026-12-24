@@ -834,11 +834,28 @@ class MiniAgent:
             raise ValueError("old_text must not be empty")
         if "new_text" not in args:
             raise ValueError("missing new_text")
-        text = path.read_text(encoding="utf-8")
+        # Match the normalized text exposed by read_file, but preserve the
+        # original line endings outside the replacement.
+        with path.open("r", encoding="utf-8", newline="") as file:
+            raw = file.read()
+        text = re.sub(r"\r\n|\r", "\n", raw)
+        old_text = re.sub(r"\r\n|\r", "\n", old_text)
         count = text.count(old_text)
         if count != 1:
             raise ValueError(f"old_text must occur exactly once, found {count}")
-        path.write_text(text.replace(old_text, str(args["new_text"]), 1), encoding="utf-8")
+        start = text.index(old_text)
+        end = start + len(old_text)
+        # Translate normalized character offsets back to the original text.
+        boundaries = [0]
+        for match in re.finditer(r"\r\n|[^\n\r]|[\n\r]", raw):
+            boundaries.append(match.end())
+        a, b = boundaries[start], boundaries[end]
+        ending = re.search(r"\r\n|\r|\n", raw[a:b]) or re.search(r"\r\n|\r|\n", raw)
+        replacement = re.sub(
+            r"\r\n|\r|\n", lambda _: ending.group() if ending else "\n", str(args["new_text"])
+        )
+        with path.open("w", encoding="utf-8", newline="") as file:
+            file.write(raw[:a] + replacement + raw[b:])
         return f"patched {path.relative_to(self.root)}"
 
     ###################################################
