@@ -82,8 +82,50 @@ class WorkspaceContext:
         self.recent_commits = recent_commits
         self.project_docs = project_docs
 
+    @staticmethod
+    def _hierarchy_dirs(repo_root, anchor):
+        if anchor.is_relative_to(repo_root):
+            dirs = [repo_root]
+            current = repo_root
+            for part in anchor.relative_to(repo_root).parts:
+                current = current / part
+                dirs.append(current)
+            return dirs
+        return [repo_root] if anchor == repo_root else [repo_root, anchor]
+
+    @staticmethod
+    def _doc_key(path, repo_root):
+        try:
+            return path.relative_to(repo_root).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    @staticmethod
+    def _doc_label(path):
+        if Path(path).name == "AGENTS.md":
+            parent = Path(path).parent.as_posix()
+            scope = "repository root" if parent == "." else f"{parent}/"
+            return f"{path} (scope: {scope})"
+        return path
+
+    def include_path(self, target_path):
+        target = Path(target_path).resolve()
+        anchor = target if target.is_dir() else target.parent
+        repo_root = Path(self.repo_root).resolve()
+        changed = False
+        for directory in self._hierarchy_dirs(repo_root, anchor):
+            path = directory / "AGENTS.md"
+            if not path.is_file():
+                continue
+            key = self._doc_key(path, repo_root)
+            if key in self.project_docs:
+                continue
+            self.project_docs[key] = clip(path.read_text(encoding="utf-8", errors="replace"), 1200)
+            changed = True
+        return changed
+
     @classmethod
-    def build(cls, cwd):
+    def build(cls, cwd, target_path=None):
         cwd = Path(cwd).resolve()
 
         def git(args, fallback=""):
@@ -101,13 +143,31 @@ class WorkspaceContext:
                 return fallback
 
         repo_root = Path(git(["rev-parse", "--show-toplevel"], str(cwd))).resolve()
+        anchor = cwd
+        if target_path is not None:
+            target = Path(target_path)
+            if not target.is_absolute():
+                target = cwd / target
+            target = target.resolve()
+            anchor = target if target.is_dir() else target.parent
+
         docs = {}
+        for directory in cls._hierarchy_dirs(repo_root, anchor):
+            path = directory / "AGENTS.md"
+            if not path.is_file():
+                continue
+            key = cls._doc_key(path, repo_root)
+            if key not in docs:
+                docs[key] = clip(path.read_text(encoding="utf-8", errors="replace"), 1200)
+
         for base in (repo_root, cwd):
             for name in DOC_NAMES:
-                path = base / name
-                if not path.exists():
+                if name == "AGENTS.md":
                     continue
-                key = str(path.relative_to(repo_root))
+                path = base / name
+                if not path.is_file():
+                    continue
+                key = cls._doc_key(path, repo_root)
                 if key in docs:
                     continue
                 docs[key] = clip(path.read_text(encoding="utf-8", errors="replace"), 1200)
@@ -124,7 +184,7 @@ class WorkspaceContext:
 
     def text(self):
         commits = "\n".join(f"- {line}" for line in self.recent_commits) or "- none"
-        docs = "\n".join(f"- {path}\n{snippet}" for path, snippet in self.project_docs.items()) or "- none"
+        docs = "\n".join(f"- {self._doc_label(path)}\n{snippet}" for path, snippet in self.project_docs.items()) or "- none"
         return "\n".join([
             "Workspace:",
             f"- cwd: {self.cwd}",
@@ -439,6 +499,12 @@ class MiniAgent:
         path = args.get("path")
         if name in {"read_file", "write_file", "patch_file"} and path:
             self.remember(memory["files"], str(path), 8)
+            if not str(result).startswith("error:"):
+                try:
+                    if self.workspace.include_path(self.path(path)):
+                        self.prefix = self.build_prefix()
+                except ValueError:
+                    pass
         note = f"{name}: {clip(str(result).replace(chr(10), ' '), 220)}"
         self.remember(memory["notes"], note, 5)
 
