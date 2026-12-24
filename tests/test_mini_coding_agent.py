@@ -397,3 +397,31 @@ def test_ollama_client_posts_expected_payload():
     assert captured["body"]["raw"] is False
     assert captured["body"]["think"] is False
     assert captured["body"]["options"]["num_predict"] == 42
+
+
+@pytest.mark.parametrize("before, old, new, expected", [
+    (b"one\ntwo\nthree\n", "two", "TWO", b"one\nTWO\nthree\n"),
+    (b"one\r\ntwo\r\nthree\r\n", "two", "TWO", b"one\r\nTWO\r\nthree\r\n"),
+    (b"one\r\ntwo\nthree\r", "two", "TWO", b"one\r\nTWO\nthree\r"),
+    (b"one\r\ntwo\r\nthree", "one\ntwo", "ONE\nTWO", b"ONE\r\nTWO\r\nthree"),
+    ("α\r\nβ\nγ".encode(), "β", "Δ", "α\r\nΔ\nγ".encode()),
+    (b"one\rtwo\rthree", "two", "TWO", b"one\rTWO\rthree"),
+    (b"one\nlast", "last", "LAST", b"one\nLAST"),
+])
+def test_patch_file_preserves_original_line_endings(tmp_path, before, old, new, expected):
+    file_path = tmp_path / "sample.txt"
+    file_path.write_bytes(before)
+    agent = build_agent(tmp_path, [])
+    agent.tool_patch_file({"path": "sample.txt", "old_text": old, "new_text": new})
+    assert file_path.read_bytes() == expected
+
+
+@pytest.mark.parametrize("old", ["", "missing", "one"])
+def test_patch_file_rejected_patch_preserves_bytes(tmp_path, old):
+    file_path = tmp_path / "sample.txt"
+    before = b"one\r\none\n"
+    file_path.write_bytes(before)
+    agent = build_agent(tmp_path, [])
+    with pytest.raises(ValueError):
+        agent.tool_patch_file({"path": "sample.txt", "old_text": old, "new_text": "new"})
+    assert file_path.read_bytes() == before
