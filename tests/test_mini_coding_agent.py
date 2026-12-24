@@ -1,4 +1,5 @@
 import json
+import subprocess
 import pytest
 from unittest.mock import patch
 
@@ -397,3 +398,74 @@ def test_ollama_client_posts_expected_payload():
     assert captured["body"]["raw"] is False
     assert captured["body"]["think"] is False
     assert captured["body"]["options"]["num_predict"] == 42
+
+
+def test_workspace_context_discovers_root_only_agents_md(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("root rules\n", encoding="utf-8")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "AGENTS.md").write_text("other rules\n", encoding="utf-8")
+
+    workspace = WorkspaceContext.build(tmp_path)
+
+    assert list(workspace.project_docs) == ["AGENTS.md"]
+    rendered = workspace.text()
+    assert "AGENTS.md (scope: repository root)" in rendered
+    assert "root rules" in rendered
+    assert "other rules" not in rendered
+
+
+def test_workspace_context_discovers_hierarchical_agents_md_for_nested_cwd(tmp_path):
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "AGENTS.md").write_text("root rules\n", encoding="utf-8")
+    (tmp_path / "src" / "api").mkdir(parents=True)
+    (tmp_path / "src" / "AGENTS.md").write_text("src rules\n", encoding="utf-8")
+    (tmp_path / "src" / "api" / "AGENTS.md").write_text("api rules\n", encoding="utf-8")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "AGENTS.md").write_text("other rules\n", encoding="utf-8")
+
+    workspace = WorkspaceContext.build(tmp_path / "src" / "api")
+
+    assert list(workspace.project_docs) == ["AGENTS.md", "src/AGENTS.md", "src/api/AGENTS.md"]
+    rendered = workspace.text()
+    assert "AGENTS.md (scope: repository root)" in rendered
+    assert "src/AGENTS.md (scope: src/)" in rendered
+    assert "src/api/AGENTS.md (scope: src/api/)" in rendered
+    assert "other rules" not in rendered
+
+
+def test_workspace_context_discovers_agents_md_for_target_file(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("root rules\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "AGENTS.md").write_text("src rules\n", encoding="utf-8")
+    (tmp_path / "src" / "feature.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "AGENTS.md").write_text("other rules\n", encoding="utf-8")
+
+    workspace = WorkspaceContext.build(tmp_path, target_path="src/feature.py")
+
+    assert list(workspace.project_docs) == ["AGENTS.md", "src/AGENTS.md"]
+    rendered = workspace.text()
+    assert "src/AGENTS.md (scope: src/)" in rendered
+    assert "other rules" not in rendered
+
+
+def test_agent_discovers_nested_agents_md_when_touching_file(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("root rules\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "AGENTS.md").write_text("use typed helpers\n", encoding="utf-8")
+    (tmp_path / "src" / "feature.py").write_text("x = 1\n", encoding="utf-8")
+
+    agent = build_agent(
+        tmp_path,
+        [
+            '<tool>{"name":"read_file","args":{"path":"src/feature.py","start":1,"end":10}}</tool>',
+            "<final>done</final>",
+        ],
+    )
+
+    answer = agent.ask("Inspect src/feature.py")
+
+    assert answer == "done"
+    assert "src/AGENTS.md (scope: src/)" not in agent.model_client.prompts[0]
+    assert "src/AGENTS.md (scope: src/)" in agent.model_client.prompts[1]
+    assert "use typed helpers" in agent.model_client.prompts[1]
